@@ -46,7 +46,7 @@ Public demo threat model: [SECURITY.md](SECURITY.md). Demo/sim is the UI default
 ## Architecture
 
 ```
-[FastAPI dashboard / LangGraph Studio] <-SSE-> [LangServe FastAPI /api]
+[FastAPI dashboard / LangGraph Studio] <-SSE-> [FastAPI backend /api]
                                         |
                               [LangGraph Supervisor]
                    /     |      |       |       |      \
@@ -66,7 +66,7 @@ Public demo threat model: [SECURITY.md](SECURITY.md). Demo/sim is the UI default
 | **langchain-core** | LCEL everywhere, structured output Pydantic v2, fallback LLM router |
 | **langgraph** | Supervisor + 6 subgraphs, PostgresSaver, `interrupt()` HITL, `astream_events` |
 | **langsmith** | Tracing, Prompt Hub (`aegis/supervisor_router`), Evals, Feedback API |
-| **langserve** | FastAPI `/invoke`, `/stream`, `/threads/{id}/resume`, OpenAPI playground |
+| **fastapi** | FastAPI `/invoke`, `/stream`, `/threads/{id}/resume`, OpenAPI playground (no langserve dependency) |
 | **RAG** | MultiQuery → Cohere Rerank → LLM Grader → HyDE, PGVector + BM25 hybrid |
 | **Tools (14)** | Tavily, Code Executor, Postgres, GitHub, Slack, Browser, Prometheus, Runbook, Arxiv, Wikipedia, Email, Calendar, FS, Memory |
 
