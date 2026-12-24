@@ -106,7 +106,7 @@ def debug():
         return JSONResponse({"detail": "Not found"}, status_code=404)
     return {
         "graph_loaded": bool(graph),
-        "graph_error": graph_load_error,
+        "graph_error": bool(graph_load_error),
         "python": sys.version,
         "cwd": os.getcwd(),
         "live_mode": live_mode_enabled(),

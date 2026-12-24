@@ -191,6 +191,17 @@ def test_health_does_not_expose_raw_graph_error():
     assert isinstance(r.json()["graph_error"], bool)
 
 
+def test_debug_does_not_expose_raw_graph_error(monkeypatch):
+    import main as main_module
+
+    monkeypatch.setenv("ENABLE_DEBUG", "1")
+    monkeypatch.setattr(main_module, "graph_load_error", "raw internal graph error text")
+    r = client.get("/debug")
+    assert r.status_code == 200
+    assert r.json()["graph_error"] is True
+    assert "raw internal graph error text" not in r.text
+
+
 def test_ui_sets_security_headers():
     r = client.get("/ui")
     assert r.status_code == 200
