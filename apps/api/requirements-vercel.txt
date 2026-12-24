@@ -11,7 +11,7 @@ langchain-core>=0.3.0
 langchain>=0.3.0
 langgraph>=0.4.0
 langsmith>=0.2.0
-langserve>=0.3.0
+# langserve>=0.3.0  # unused here; pulls orjson, which has unpatched advisories (2026-12)
 
 # LLM providers – openai/anthropic optional, google is FREE
 langchain-openai>=0.2.0

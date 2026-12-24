@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import logging
 import time
 import asyncio
 from fastapi import Depends, FastAPI, Request
@@ -20,7 +21,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-VERSION = "0.9.6"
+VERSION = "0.9.7"
+
+logger = logging.getLogger("aegis.api")
 
 
 def _sse(payload: dict) -> str:
@@ -86,7 +89,7 @@ def health():
         "status": "ok",
         "version": VERSION,
         "graph": bool(graph),
-        "graph_error": graph_load_error,
+        "graph_error": bool(graph_load_error),
         "live_mode": live_mode_enabled(),
         "llm_keys": {
             "google": bool(os.getenv("GOOGLE_API_KEY")),
@@ -118,7 +121,7 @@ async def invoke(
     _tok: None = Depends(require_run_token_if_configured),
 ):
     if not live_mode_enabled() or req.force_demo or not graph:
-        return {"output": f"[mock] {req.input}", "mock": True, "graph_error": graph_load_error, "live_mode": False}
+        return {"output": f"[mock] {req.input}", "mock": True, "graph_error": bool(graph_load_error), "live_mode": False}
     from langchain_core.messages import HumanMessage
     config = {"configurable": {"thread_id": req.thread_id}}
     try:
@@ -138,8 +141,9 @@ async def invoke(
         err = str(e)
         is_interrupt = "interrupt" in err.lower() or "GraphInterrupt" in type(e).__name__
         if is_interrupt:
-            return {"interrupted": True, "message": err, "thread_id": req.thread_id}
-        return {"error": err, "thread_id": req.thread_id}
+            return {"interrupted": True, "message": "Investigation paused for human approval", "thread_id": req.thread_id}
+        logger.exception("invoke failed for thread %s", req.thread_id)
+        return {"error": "Internal processing error", "thread_id": req.thread_id}
 
 
 @app.post("/threads/{thread_id}/resume")
@@ -166,8 +170,9 @@ async def resume_thread(
             "needs_approval": result.get("needs_human_approval", False),
             "output": result["messages"][-1].content if result.get("messages") else "",
         }
-    except Exception as e:
-        return {"thread_id": thread_id, "resumed": False, "error": str(e)}
+    except Exception:
+        logger.exception("resume failed for thread %s", thread_id)
+        return {"thread_id": thread_id, "resumed": False, "error": "Resume failed"}
 
 
 @app.post("/threads/{thread_id}/resume/stream")
@@ -404,7 +409,8 @@ def _real_event_gen(task: str, thread_id: str):
             if is_interrupt:
                 yield f"data: {json.dumps({'step': 'hitl', 'description': 'HITL interrupt - awaiting human approval'})}\n\n"
             else:
-                yield f"data: {json.dumps({'error': err})}\n\n"
+                logger.exception("stream failed for thread %s", thread_id)
+                yield f"data: {json.dumps({'error': 'Internal processing error'})}\n\n"
         yield "data: [DONE]\n\n"
 
     return gen()

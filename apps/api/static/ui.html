@@ -505,7 +505,7 @@ fetch('/health').then(r => r.json()).then(h => {
     $('#toggle-text').textContent = 'Live inference';
     $('#status').textContent = 'demo mode';
     setStreamHint('demo');
-    setOutPlaceholder('AEGIS running in demo simulation mode.\n\nLive inference requires LIVE_MODE=true plus an LLM key on the server.');
+    setOutPlaceholder('AEGIS running in demo simulation mode.\n\nLive inference requires LIVE_MODE=true, an LLM key and PUBLIC_RUN_TOKEN on the server.');
     isDemoMode = true;
   }
 }).catch(() => {

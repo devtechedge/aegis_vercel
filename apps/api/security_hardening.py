@@ -4,6 +4,7 @@ In-memory rate limits reset per serverless instance - residual, documented in SE
 """
 from __future__ import annotations
 
+import hmac
 import os
 import time
 from collections import defaultdict, deque
@@ -50,32 +51,44 @@ def debug_enabled() -> bool:
     return os.getenv("ENABLE_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def live_mode_enabled() -> bool:
-    """Live LLM path when an LLM key is present, unless LIVE_MODE is explicitly off."""
-    keys = ("GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-    if not any(bool(os.getenv(k)) for k in keys):
-        return False
-    raw = os.getenv("LIVE_MODE")
-    if raw is None or raw.strip() == "":
-        return True
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
-
-
 def public_run_token() -> str | None:
     tok = (os.getenv("PUBLIC_RUN_TOKEN") or "").strip()
     return tok or None
 
 
+def allow_public_live_mode() -> bool:
+    """Explicit, opt-in escape hatch for an unauthenticated public live demo."""
+    raw = (os.getenv("ALLOW_PUBLIC_LIVE_MODE") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def live_mode_enabled() -> bool:
+    """Live LLM path only when a key is present and live mode is safely gated.
+
+    Unauthenticated live mode is disabled by default: set PUBLIC_RUN_TOKEN
+    (recommended) or explicitly opt in with ALLOW_PUBLIC_LIVE_MODE=1.
+    """
+    keys = ("GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+    if not any(bool(os.getenv(k)) for k in keys):
+        return False
+    raw = os.getenv("LIVE_MODE")
+    if raw is not None and raw.strip().lower() in {"0", "false", "no", "off"}:
+        return False
+    return bool(public_run_token()) or allow_public_live_mode()
+
+
 def require_run_token_if_configured(
     x_run_token: str | None = Header(default=None, alias="x-run-token"),
 ) -> None:
-    """When LIVE_MODE and PUBLIC_RUN_TOKEN are set, require matching x-run-token."""
+    """Require matching x-run-token for live mode unless explicitly opted out."""
     if not live_mode_enabled():
         return
     expected = public_run_token()
     if not expected:
-        return
-    if not x_run_token or x_run_token != expected:
+        if allow_public_live_mode():
+            return
+        raise HTTPException(status_code=503, detail="Live mode requires PUBLIC_RUN_TOKEN")
+    if not x_run_token or not hmac.compare_digest(x_run_token, expected):
         raise HTTPException(status_code=401, detail="Missing or invalid x-run-token")
 
 

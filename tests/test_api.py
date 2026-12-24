@@ -16,6 +16,10 @@ for p in (str(ROOT), str(API_DIR)):
 
 from fastapi.testclient import TestClient  # noqa: E402
 from main import app  # noqa: E402
+from security_hardening import (  # noqa: E402
+    live_mode_enabled,
+    require_run_token_if_configured,
+)
 
 client = TestClient(app)
 
@@ -25,7 +29,7 @@ def test_health_ok():
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert body["version"] == "0.9.6"
+    assert body["version"] == "0.9.7"
     assert "llm_keys" in body
     assert set(body["llm_keys"]) >= {"google", "openai", "anthropic", "langsmith"}
 
@@ -118,18 +122,73 @@ def test_health_reports_live_mode_flag():
     assert r.json()["live_mode"] is False
 
 
-def test_live_mode_on_when_key_present(monkeypatch):
+def test_live_mode_requires_run_token(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
     monkeypatch.delenv("LIVE_MODE", raising=False)
+    monkeypatch.delenv("PUBLIC_RUN_TOKEN", raising=False)
+    monkeypatch.delenv("ALLOW_PUBLIC_LIVE_MODE", raising=False)
+    r = client.get("/health")
+    assert r.json()["live_mode"] is False
+
+
+def test_live_mode_on_when_key_and_token_present(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("PUBLIC_RUN_TOKEN", "test-run-token")
+    monkeypatch.delenv("LIVE_MODE", raising=False)
+    monkeypatch.delenv("ALLOW_PUBLIC_LIVE_MODE", raising=False)
     r = client.get("/health")
     assert r.json()["live_mode"] is True
 
 
 def test_live_mode_off_when_explicitly_disabled(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("PUBLIC_RUN_TOKEN", "test-run-token")
     monkeypatch.setenv("LIVE_MODE", "false")
     r = client.get("/health")
     assert r.json()["live_mode"] is False
+
+
+def test_live_endpoints_require_run_token(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("PUBLIC_RUN_TOKEN", "test-run-token")
+    monkeypatch.delenv("LIVE_MODE", raising=False)
+    monkeypatch.delenv("ALLOW_PUBLIC_LIVE_MODE", raising=False)
+    assert live_mode_enabled() is True
+    assert client.post("/invoke", json={"input": "ping"}).status_code == 401
+    assert client.post("/invoke", json={"input": "ping"}, headers={"x-run-token": "wrong"}).status_code == 401
+    assert client.post("/threads/ci-smoke/resume", json={"approved": True}).status_code == 401
+    assert client.post("/stream", json={"input": "ping"}).status_code == 401
+
+
+def test_run_token_dependency_rejects_missing_and_wrong_token(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("PUBLIC_RUN_TOKEN", "test-run-token")
+    monkeypatch.delenv("LIVE_MODE", raising=False)
+    from fastapi import HTTPException
+    import pytest
+
+    with pytest.raises(HTTPException) as missing:
+        require_run_token_if_configured(x_run_token=None)
+    assert missing.value.status_code == 401
+    with pytest.raises(HTTPException) as wrong:
+        require_run_token_if_configured(x_run_token="wrong")
+    assert wrong.value.status_code == 401
+    assert require_run_token_if_configured(x_run_token="test-run-token") is None
+
+
+def test_explicit_public_live_mode_opt_in(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.delenv("PUBLIC_RUN_TOKEN", raising=False)
+    monkeypatch.setenv("ALLOW_PUBLIC_LIVE_MODE", "1")
+    monkeypatch.delenv("LIVE_MODE", raising=False)
+    assert live_mode_enabled() is True
+    assert require_run_token_if_configured(x_run_token=None) is None
+
+
+def test_health_does_not_expose_raw_graph_error():
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert isinstance(r.json()["graph_error"], bool)
 
 
 def test_ui_sets_security_headers():

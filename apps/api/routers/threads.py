@@ -1,6 +1,12 @@
-from fastapi import APIRouter
-from pydantic import BaseModel
+import logging
 from typing import Any
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+
+from security_hardening import rate_limit_invoke, require_run_token_if_configured
+
+logger = logging.getLogger("aegis.api.threads")
 
 router = APIRouter(prefix="/threads", tags=["threads"])
 
@@ -17,7 +23,7 @@ class ResumeRequest(BaseModel):
     comment: str | None = None
     payload: Any | None = None
 
-@router.post("/{thread_id}/resume")
+@router.post("/{thread_id}/resume", dependencies=[Depends(rate_limit_invoke), Depends(require_run_token_if_configured)])
 async def resume_thread(thread_id: str, req: ResumeRequest):
     """Resume an interrupted graph (HITL)"""
     try:
@@ -29,5 +35,6 @@ async def resume_thread(thread_id: str, req: ResumeRequest):
         config = {"configurable": {"thread_id": thread_id}}
         result = await graph.ainvoke(Command(resume={"approved": req.approved, "comment": req.comment}), config=config)
         return {"thread_id": thread_id, "resumed": True, "confidence": result.get("confidence", 0), "needs_approval": result.get("needs_human_approval", False)}
-    except Exception as e:
-        return {"thread_id": thread_id, "resumed": False, "error": str(e), "mock": True, "approved": req.approved}
+    except Exception:
+        logger.exception("thread resume failed for %s", thread_id)
+        return {"thread_id": thread_id, "resumed": False, "error": "Resume failed"}

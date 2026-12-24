@@ -12,8 +12,8 @@ Repos stay **public until deliberately made private**. Honest demo threat model 
 
 | Area | Risk | Notes |
 |------|------|--------|
-| Authentication | **Optional gate** | Demo/sim is public. With `LIVE_MODE=true` and `PUBLIC_RUN_TOKEN`, invoke/stream/resume require `x-run-token`. |
-| Authorization | **None (accepted)** | HITL “approve” is an unauthenticated POST. Anyone who can hit the URL can resume a thread. |
+| Authentication | **Token-gated live mode** | Demo/sim is public. Live mode requires `PUBLIC_RUN_TOKEN` (`x-run-token` on invoke/stream/resume); without it the API stays mock. `ALLOW_PUBLIC_LIVE_MODE=1` is an explicit unsafe opt-in. |
+| Authorization | **Demo-only (accepted)** | HITL "approve" is unauthenticated in demo mode (client-side); live resume requires `x-run-token`. |
 | XSS | **Low (demo UI)** | `/ui` is a server-rendered HTMLResponse. User task text is written into the output pane via `textContent` (escaped). Mermaid SVG is rendered from a fixed template, not from raw user HTML. |
 | Injection (SQL) | **Low** | Live Vercel path mocks SQL. Write verbs (`INSERT`/`UPDATE`/`DELETE`/`DROP`/`ALTER`) return `WRITE_BLOCKED`. |
 | Code execution | **Demo residual** | `code_executor` bans imports/dunders/`open`/`eval` plus tiny builtins. Not a production sandbox (not E2B / gVisor). |
@@ -31,14 +31,15 @@ Repos stay **public until deliberately made private**. Honest demo threat model 
 
 ## 1. Authentication
 
-**Controls (2026-09-06)**
-- `LIVE_MODE` (default **on** when an LLM key is present): live LangGraph/LLM unless set to `false`/`0`/`off`. No key → force demo/sim.
-- `PUBLIC_RUN_TOKEN`: when set under live mode, require matching `x-run-token` on `/invoke`, `/stream`, resume.
+**Controls (2026-12-24)**
+- Live mode fails closed: active only when an LLM key is present, `LIVE_MODE` is not `false`/`0`/`off`, and `PUBLIC_RUN_TOKEN` is set (or `ALLOW_PUBLIC_LIVE_MODE=1` is explicitly set for an unsafe open live demo). Otherwise the API serves mock/demo responses.
+- `PUBLIC_RUN_TOKEN`: required as `x-run-token` on `/invoke`, `/stream`, and every resume route (including `/threads/{id}/resume` from the router) whenever live mode is on unless the unsafe opt-in is set.
 - `ENABLE_DEBUG` (default off): `/debug` returns 404 unless enabled.
-- `/health` reports key *presence* booleans + `live_mode` - never secret values.
+- `/health` reports key *presence* booleans + `live_mode` + a boolean `graph_error` - never secret values or raw exception text.
 - In-memory per-IP rate limit on invoke/stream/resume (~20/min).
+- Unexpected errors are logged server-side and returned as generic messages.
 
-**Verdict:** Public demo/sim remains open (accepted). Live path is opt-in and optionally token-gated. Still not company IAM / OIDC.
+**Verdict:** Public demo/sim remains open (accepted). Live mode is closed by default and requires `PUBLIC_RUN_TOKEN`; setting `ALLOW_PUBLIC_LIVE_MODE=1` re-opens live mode without a token (explicitly unsafe). Still not company IAM / OIDC.
 
 ---
 
@@ -49,7 +50,7 @@ LangGraph `interrupt()` / `Command(resume=...)` pauses the graph. On Vercel, in-
 That is documented in the handler docstring. It means:
 
 - Demo-mode Approve/Reject is client-side (no API call).
-- Live-mode resume is an unauthenticated POST. Thread IDs are guessable (`web-<timestamp>`).
+- Live-mode resume requires the same `x-run-token` gate and rate limit as invoke/stream. Thread IDs are guessable (`web-<timestamp>`).
 - Tool-level `HITL_REQUIRED` strings (GitHub PR, Slack post, email) are **returned to the model**, not enforced by a human identity.
 
 Accepted for the demo. Not a SOC2 control.
@@ -114,10 +115,10 @@ Never commit `LANGCHAIN_API_KEY`, LLM keys, or database passwords.
 | `/debug` | `ENABLE_DEBUG` | 404 by default |
 | `/ui` | None | Live dashboard |
 | `/docs` | None | OpenAPI playground |
-| `POST /invoke` | rate limit; optional live token | Mock unless `LIVE_MODE` |
-| `POST /stream` | rate limit; optional live token | Demo SSE by default |
-| `POST /threads/{id}/resume` | rate limit; optional live token | HITL resume |
-| `POST /threads/{id}/resume/stream` | rate limit; optional live token | Post-HITL SSE simulation (Vercel) |
+| `POST /invoke` | rate limit; live token required | Mock unless live mode + token |
+| `POST /stream` | rate limit; live token required | Demo SSE unless live mode + token |
+| `POST /threads/{id}/resume` | rate limit; live token required | HITL resume |
+| `POST /threads/{id}/resume/stream` | rate limit; live token required | Post-HITL SSE simulation (Vercel) |
 | `/fleet/*` | None | Stub list of bots |
 
 ---
@@ -143,7 +144,7 @@ Live LangSmith project: `aegis-production`. Real faithfulness is visible there w
 ## 10. Residual risk & acceptance
 
 **Accepted for portfolio demo**
-- Public demo/sim without auth (live path opt-in / optional token).
+- Public demo/sim without auth (live path requires `PUBLIC_RUN_TOKEN`; mock by default).
 - Best-effort in-memory rate limits (not shared across Vercel isolates).
 - Restricted `exec` in `code_executor` (still not a real sandbox).
 - Mock SQL / GitHub / Slack / FS tools on Vercel.

@@ -39,7 +39,7 @@ Open [aegis-agent-api.vercel.app/ui](https://aegis-agent-api.vercel.app/ui) and 
 
 ![Light mode operations console](docs/screenshots/04-light-console.png)
 
-Public demo threat model: [SECURITY.md](SECURITY.md). Demo/sim is the UI default; Live inference unlocks when an LLM key is present (`LIVE_MODE=false` forces demo). Optional `PUBLIC_RUN_TOKEN`. Rate-limited. Not bank-grade.
+Public demo threat model: [SECURITY.md](SECURITY.md). Demo/sim is the UI default. Live inference requires an LLM key **and** `PUBLIC_RUN_TOKEN` (sent as `x-run-token`); without that token the API stays in demo/mock mode (`LIVE_MODE=false` also forces demo). `ALLOW_PUBLIC_LIVE_MODE=1` is an explicit unsafe opt-in. Rate-limited. Not bank-grade.
 
 ---
 
