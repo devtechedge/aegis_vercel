@@ -210,18 +210,20 @@ def test_ui_sets_security_headers():
     assert r.headers.get("cross-origin-opener-policy") == "same-origin"
     assert r.headers.get("strict-transport-security") == "max-age=63072000; includeSubDomains; preload"
     csp = r.headers.get("content-security-policy", "")
-    assert "https://cdn.jsdelivr.net" not in csp
-    assert "frame-ancestors 'none'" in csp
+    assert csp.split("; ")[1] == "script-src 'self' 'unsafe-inline'"
+    assert csp.split("; ")[6] == "frame-ancestors 'none'"
 
 
 def test_api_routes_get_full_headers_and_docs_get_cdn_csp():
     health = client.get("/health")
     assert health.headers.get("x-frame-options") == "DENY"
     assert health.headers.get("cross-origin-opener-policy") == "same-origin"
-    assert "https://cdn.jsdelivr.net" not in health.headers.get("content-security-policy", "")
+    assert health.headers.get("content-security-policy").split("; ")[1] == "script-src 'self' 'unsafe-inline'"
     docs = client.get("/docs")
     assert docs.status_code == 200
-    assert "https://cdn.jsdelivr.net" in docs.headers.get("content-security-policy", "")
+    assert docs.headers.get("content-security-policy").split("; ")[1] == (
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net"
+    )
 
 
 def test_resume_stream_flags_serverless_simulation():

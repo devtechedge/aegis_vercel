@@ -46,9 +46,9 @@ def test_rate_limiter_enforces_limit():
 
 
 def test_csp_does_not_allow_external_scripts_on_ui():
-    ui_csp = build_csp()
-    assert "https://cdn.jsdelivr.net" not in ui_csp
-    assert "frame-ancestors 'none'" in ui_csp
-    assert "object-src 'none'" in ui_csp
-    docs_csp = build_csp(allow_docs_cdn=True)
-    assert "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net" in docs_csp
+    ui_directives = build_csp().split("; ")
+    assert ui_directives[1] == "script-src 'self' 'unsafe-inline'"
+    assert ui_directives[6] == "frame-ancestors 'none'"
+    assert ui_directives[7] == "object-src 'none'"
+    docs_directives = build_csp(allow_docs_cdn=True).split("; ")
+    assert docs_directives[1] == "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net"
