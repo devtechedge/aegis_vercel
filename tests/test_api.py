@@ -29,7 +29,7 @@ def test_health_ok():
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert body["version"] == "0.9.7"
+    assert body["version"] == "1.0.0"
     assert "llm_keys" in body
     assert set(body["llm_keys"]) >= {"google", "openai", "anthropic", "langsmith"}
 
@@ -207,3 +207,25 @@ def test_ui_sets_security_headers():
     assert r.status_code == 200
     assert r.headers.get("x-content-type-options") == "nosniff"
     assert r.headers.get("x-frame-options") == "DENY"
+    assert r.headers.get("cross-origin-opener-policy") == "same-origin"
+    assert r.headers.get("strict-transport-security") == "max-age=63072000; includeSubDomains; preload"
+    csp = r.headers.get("content-security-policy", "")
+    assert "https://cdn.jsdelivr.net" not in csp
+    assert "frame-ancestors 'none'" in csp
+
+
+def test_api_routes_get_full_headers_and_docs_get_cdn_csp():
+    health = client.get("/health")
+    assert health.headers.get("x-frame-options") == "DENY"
+    assert health.headers.get("cross-origin-opener-policy") == "same-origin"
+    assert "https://cdn.jsdelivr.net" not in health.headers.get("content-security-policy", "")
+    docs = client.get("/docs")
+    assert docs.status_code == 200
+    assert "https://cdn.jsdelivr.net" in docs.headers.get("content-security-policy", "")
+
+
+def test_resume_stream_flags_serverless_simulation():
+    r = client.post("/threads/test-thread/resume/stream", json={"approved": True, "completed": []})
+    assert r.status_code == 200
+    assert '"simulated": true' in r.text
+

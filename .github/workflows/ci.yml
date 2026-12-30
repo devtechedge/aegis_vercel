@@ -3,15 +3,32 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - "CHANGELOG.md"
+      - "CONTRIBUTING.md"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - "CHANGELOG.md"
+      - "CONTRIBUTING.md"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: lint · typecheck · unit · eval-mock
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -28,13 +45,16 @@ jobs:
           pip install pytest pytest-cov ruff mypy pip-audit
 
       - name: Lint
-        run: ruff check tests packages apps/api/packages apps/api/main.py apps/api/routers scripts
+        run: ruff check tests packages apps/api/packages apps/api/main.py apps/api/routers apps/api/security_hardening.py scripts
 
       - name: Type check
         run: mypy packages/tools packages/evals tests --ignore-missing-imports --follow-imports=skip
 
       - name: Unit tests
         run: PYTHONPATH=. pytest -q --tb=short
+
+      - name: Docker-style import check
+        run: PYTHONPATH=. python -c "import apps.api.main as m; assert m.VERSION == '1.0.0'"
 
       - name: Eval gate (mock without LangSmith key)
         run: PYTHONPATH=. python scripts/run_evals.py
