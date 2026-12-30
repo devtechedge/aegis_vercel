@@ -1,4 +1,4 @@
-# Vercel-safe requirements – AEGIS v0.2.1
+# Vercel-safe requirements - AEGIS 1.0.0
 # Full local stack: use requirements.txt
 # This slim build stays <180MB, fits Vercel 250MB limit
 fastapi>=0.115

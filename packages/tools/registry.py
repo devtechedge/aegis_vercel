@@ -14,8 +14,8 @@ def tavily_search(query: str) -> str:
         t = TavilySearch(max_results=3)
         r = t.invoke(query)
         return str(r)[:2000]
-    except Exception as e:
-        return f"Tavily error (mock fallback): {e}"
+    except Exception:
+        return "[tavily mock] Live search unavailable; fallback results omitted."
 
 @tool
 def code_executor(code: str, language: str = "python") -> str:

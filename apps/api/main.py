@@ -1,27 +1,43 @@
+from __future__ import annotations
+
 import os
 import sys
 import json
 import logging
 import time
 import asyncio
+from functools import lru_cache
+from typing import Any
+
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
-from security_hardening import (
-    SecurityHeadersMiddleware,
-    cors_origins,
-    debug_enabled,
-    live_mode_enabled,
-    rate_limit_invoke,
-    require_run_token_if_configured,
-)
+try:
+    from .security_hardening import (
+        SecurityHeadersMiddleware,
+        cors_origins,
+        debug_enabled,
+        live_mode_enabled,
+        rate_limit_invoke,
+        require_run_token_if_configured,
+    )
+except ImportError:
+    from security_hardening import (
+        SecurityHeadersMiddleware,
+        cors_origins,
+        debug_enabled,
+        live_mode_enabled,
+        rate_limit_invoke,
+        require_run_token_if_configured,
+    )
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-VERSION = "0.9.7"
+VERSION = "1.0.0"
 
 logger = logging.getLogger("aegis.api")
 
@@ -53,27 +69,24 @@ except Exception as e:
     graph_load_error = str(e)
 
 try:
+    from .routers import threads, fleet
+except ImportError:
     from routers import threads, fleet
-    app.include_router(threads.router)
-    app.include_router(fleet.router)
-except Exception:
-    pass
-
-from pydantic import BaseModel
-from typing import Any
+app.include_router(threads.router)
+app.include_router(fleet.router)
 
 
 class InvokeRequest(BaseModel):
-    input: str
-    thread_id: str = "default"
+    input: str = Field(min_length=1, max_length=2000)
+    thread_id: str = Field(default="default", max_length=64)
     force_demo: bool = False
 
 
 class ResumeRequest(BaseModel):
     approved: bool = True
-    comment: str | None = None
+    comment: str | None = Field(default=None, max_length=1000)
     payload: Any | None = None
-    completed: list[str] = []  # nodes already shown (sent by frontend)
+    completed: list[str] = Field(default_factory=list)  # nodes already shown (sent by frontend)
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -146,35 +159,6 @@ async def invoke(
         return {"error": "Internal processing error", "thread_id": req.thread_id}
 
 
-@app.post("/threads/{thread_id}/resume")
-async def resume_thread(
-    thread_id: str,
-    req: ResumeRequest,
-    request: Request,
-    _rl: None = Depends(rate_limit_invoke),
-    _tok: None = Depends(require_run_token_if_configured),
-):
-    if not live_mode_enabled() or not graph:
-        return {"thread_id": thread_id, "resumed": False, "error": "Graph not loaded or LIVE_MODE off", "mock": True}
-    try:
-        from langgraph.types import Command
-        config = {"configurable": {"thread_id": thread_id}}
-        result = await graph.ainvoke(
-            Command(resume={"approved": req.approved, "comment": req.comment}),
-            config=config,
-        )
-        return {
-            "thread_id": thread_id,
-            "resumed": True,
-            "confidence": result.get("confidence", 0),
-            "needs_approval": result.get("needs_human_approval", False),
-            "output": result["messages"][-1].content if result.get("messages") else "",
-        }
-    except Exception:
-        logger.exception("resume failed for thread %s", thread_id)
-        return {"thread_id": thread_id, "resumed": False, "error": "Resume failed"}
-
-
 @app.post("/threads/{thread_id}/resume/stream")
 async def resume_thread_stream(
     thread_id: str,
@@ -196,6 +180,11 @@ async def resume_thread_stream(
             yield _sse({"token": "\n[REJECTED] Investigation halted per human decision.\n"})
             yield "data: [DONE]\n\n"
             return
+
+        yield _sse({
+            "simulated": True,
+            "note": "Post-HITL continuation is simulated on serverless (checkpoints do not persist across invocations).",
+        })
 
         done = set(req.completed)  # nodes already streamed to the UI
         need_evaluator = "evaluator" not in done
@@ -396,11 +385,9 @@ def _real_event_gen(task: str, thread_id: str):
                     desc = DESCRIPTORS.get(node_name, f"{node_name} executing")
                     yield f"data: {json.dumps({'step': node_name, 'description': desc})}\n\n"
                     text = _extract_text(node_name, update)
-                    if text:
-                        h = hash(text)
-                        if h not in seen:
-                            seen.add(h)
-                            yield _sse({"token": text + "\n\n"})
+                    if text and text not in seen:
+                        seen.add(text)
+                        yield _sse({"token": text + "\n\n"})
                     if update.get("needs_human_approval"):
                         yield f"data: {json.dumps({'step': 'hitl', 'description': 'HITL interrupt - awaiting human approval'})}\n\n"
         except Exception as e:
@@ -434,12 +421,16 @@ async def stream(
 
 # ── UI ──────────────────────────────────────────────────────────────────────
 
-@app.get("/ui", response_class=HTMLResponse)
-async def ui():
+@lru_cache(maxsize=1)
+def _load_ui_html() -> str:
     ui_path = os.path.join(os.path.dirname(__file__), "static", "ui.html")
     with open(ui_path, encoding="utf-8") as fh:
-        html = fh.read().replace("{{VERSION}}", VERSION)
-    return HTMLResponse(html)
+        return fh.read().replace("{{VERSION}}", VERSION)
+
+
+@app.get("/ui", response_class=HTMLResponse)
+async def ui():
+    return HTMLResponse(_load_ui_html())
 
 
 @app.get("/og.png")
