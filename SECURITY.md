@@ -1,173 +1,110 @@
 # Security Assessment - AEGIS (aegis_vercel)
 
-**Date:** 2026-09-06  
-**Scope:** Auth, XSS, injection, CORS, secrets, tool execution, HITL, evals  
-**Context:** Public deploy is a **portfolio demo** of a LangGraph supervisor + 6 specialists. Live UI: [aegis-agent-api.vercel.app/ui](https://aegis-agent-api.vercel.app/ui). Vercel project `aegis-api`, Root Directory `apps/api`.
+**Updated:** 2026-12-31
+**Scope:** Auth, XSS, injection, CORS, secrets, tool execution, HITL, evals, HTTP headers
+**Context:** Public deployment at https://aegis-agent-api.vercel.app/ui. Vercel project `aegis-api`, Root Directory `apps/api`. Demo/simulation is the default; live inference is closed by default.
 
-Repos stay **public until deliberately made private**. Honest demo threat model - **not** a bank-grade guarantee.
-
----
-
-## Executive summary
+## Summary
 
 | Area | Risk | Notes |
-|------|------|--------|
-| Authentication | **Token-gated live mode** | Demo/sim is public. Live mode requires `PUBLIC_RUN_TOKEN` (`x-run-token` on invoke/stream/resume); without it the API stays mock. `ALLOW_PUBLIC_LIVE_MODE=1` is an explicit unsafe opt-in. |
-| Authorization | **Demo-only (accepted)** | HITL "approve" is unauthenticated in demo mode (client-side); live resume requires `x-run-token`. |
-| XSS | **Low (demo UI)** | `/ui` is a server-rendered HTMLResponse. User task text is written into the output pane via `textContent` (escaped). Mermaid SVG is rendered from a fixed template, not from raw user HTML. |
-| Injection (SQL) | **Low** | Live Vercel path mocks SQL. Write verbs (`INSERT`/`UPDATE`/`DELETE`/`DROP`/`ALTER`) return `WRITE_BLOCKED`. |
-| Code execution | **Demo residual** | `code_executor` bans imports/dunders/`open`/`eval` plus tiny builtins. Not a production sandbox (not E2B / gVisor). |
-| Rate limits | **Best-effort** | In-memory per-IP on invoke/stream/resume; resets per serverless instance. |
-| CORS | **Hardened** | Explicit allowlist from `CORS_ORIGINS` (default: Vercel origin + localhost). No `*` with credentials. |
-| Secrets in repo | **Low** | `.env` gitignored. `.env.example` has empty placeholders only. |
-| Payments / PII | **N/A** | No payments, no user accounts, no PII store. |
-| Eval gate | **Honest mock** | Public CI has no `LANGCHAIN_API_KEY`. `scripts/run_evals.py` writes a **mock** faithfulness report. Do not read CI “≥ 0.82” as a live LangSmith score. |
+|------|------|-------|
+| Authentication | Token-gated live mode | Demo/sim is public. Live mode requires an LLM key plus `PUBLIC_RUN_TOKEN` (`x-run-token`); `ALLOW_PUBLIC_LIVE_MODE=1` is an explicit unsafe opt-in |
+| Authorization | Demo-only (accepted) | HITL Approve/Reject is client-side in demo mode; live resume requires `x-run-token` |
+| XSS | Low | `/ui` is a single-file HTMLResponse. All streamed tokens and path labels are written with `textContent` / DOM nodes, no `innerHTML` from runtime data |
+| Injection (SQL) | Low | Vercel path mocks SQL. Write verbs (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`) return `WRITE_BLOCKED` |
+| Code execution | Demo residual | `code_executor` bans imports, dunders, `open`, `eval`, and restricts builtins. String-level guard on mock tools, not a production sandbox |
+| Rate limits | Best-effort | Bounded in-memory per-IP sliding window (~20/min) on invoke/stream/resume; resets per serverless isolate |
+| CORS | Hardened | Explicit allowlist from `CORS_ORIGINS`; no `*` with credentials |
+| HTTP headers | Hardened | CSP, HSTS, COOP, frame deny, nosniff, referrer, permissions, DNS-prefetch off on every route |
+| Secrets | Low | `.env` gitignored; `.env.example` has empty placeholders |
+| Payments / PII | N/A | No payments, accounts, or PII store |
+| Eval gate | Honest mock | Public CI has no `LANGCHAIN_API_KEY`; `scripts/run_evals.py` writes a mock report |
 
-**Overall (public Vercel demo):** Low residual risk for a public demo - mock tools, no user data, same-origin dashboard.
+## Authentication and live gate
 
-**Overall (if this were an internal ops copilot with live GitHub / Slack / SQL / email):** High - unauthenticated invoke + HITL resume, restricted-but-real `exec`, CORS `*`. Do **not** claim production auth, JWT, or a hardened code sandbox.
+- `live_mode_enabled()` returns true only when a provider key is present, `LIVE_MODE` is not `false` / `0` / `off` / `no`, and either `PUBLIC_RUN_TOKEN` is set or `ALLOW_PUBLIC_LIVE_MODE=1` is explicitly set.
+- `require_run_token_if_configured` compares `x-run-token` with `hmac.compare_digest` on `/invoke`, `/stream`, `/threads/{id}/resume`, and `/threads/{id}/resume/stream`.
+- `ENABLE_DEBUG` (default off) gates `/debug`; `/health` returns key-presence booleans and a boolean `graph_error`, never secret values or raw exception text.
+- Input models cap `input` at 2,000 chars, `thread_id` at 64, and `comment` at 1,000. Unexpected errors are logged server-side and returned as generic messages.
 
----
+## HITL is a UX gate, not an authorization boundary
 
-## 1. Authentication
+LangGraph `interrupt()` / `Command(resume=...)` pauses the graph locally. On Vercel serverless, `MemorySaver` checkpoints do not survive the next invocation, so `/threads/{id}/resume/stream` emits `{"simulated": true}` and streams the post-HITL evaluator/communicator tail. Demo-mode Approve/Reject is client-side; live-mode resume requires the same token and rate limit. Tool-level `HITL_REQUIRED` strings (GitHub PR, Slack post, email) are returned to the model, not enforced by a human identity.
 
-**Controls (2026-12-24)**
-- Live mode fails closed: active only when an LLM key is present, `LIVE_MODE` is not `false`/`0`/`off`, and `PUBLIC_RUN_TOKEN` is set (or `ALLOW_PUBLIC_LIVE_MODE=1` is explicitly set for an unsafe open live demo). Otherwise the API serves mock/demo responses.
-- `PUBLIC_RUN_TOKEN`: required as `x-run-token` on `/invoke`, `/stream`, and every resume route (including `/threads/{id}/resume` from the router) whenever live mode is on unless the unsafe opt-in is set.
-- `ENABLE_DEBUG` (default off): `/debug` returns 404 unless enabled.
-- `/health` reports key *presence* booleans + `live_mode` + a boolean `graph_error` - never secret values or raw exception text.
-- In-memory per-IP rate limit on invoke/stream/resume (~20/min).
-- Unexpected errors are logged server-side and returned as generic messages.
-
-**Verdict:** Public demo/sim remains open (accepted). Live mode is closed by default and requires `PUBLIC_RUN_TOKEN`; setting `ALLOW_PUBLIC_LIVE_MODE=1` re-opens live mode without a token (explicitly unsafe). Still not company IAM / OIDC.
-
----
-
-## 2. HITL is a UX gate, not an authz boundary
-
-LangGraph `interrupt()` / `Command(resume=...)` pauses the graph. On Vercel, in-memory `MemorySaver` checkpoints do not survive the next serverless invocation, so `/threads/{id}/resume/stream` **simulates** the post-HITL evaluator → communicator tail.
-
-That is documented in the handler docstring. It means:
-
-- Demo-mode Approve/Reject is client-side (no API call).
-- Live-mode resume requires the same `x-run-token` gate and rate limit as invoke/stream. Thread IDs are guessable (`web-<timestamp>`).
-- Tool-level `HITL_REQUIRED` strings (GitHub PR, Slack post, email) are **returned to the model**, not enforced by a human identity.
-
-Accepted for the demo. Not a SOC2 control.
-
----
-
-## 3. Tool allow-lists (what *is* enforced)
+## Tool guards
 
 | Tool | Guard | Behaviour |
 |------|--------|-----------|
-| `postgres_sql_toolkit` | keyword block | Write SQL → `WRITE_BLOCKED` |
-| `file_system_tool` | path block | `..` or `/etc` → `SECURITY_BLOCKED` |
-| `github_toolkit` | action block | `create_pr` / `branch` → `HITL_REQUIRED` |
-| `slack_toolkit` | action block | `post_message` → `HITL_REQUIRED` |
+| `postgres_sql_toolkit` | keyword block | Write SQL returns `WRITE_BLOCKED` |
+| `file_system_tool` | path block | `..` or `/etc` returns `SECURITY_BLOCKED` |
+| `github_toolkit` | action block | `create_pr` / `branch` returns `HITL_REQUIRED` |
+| `slack_toolkit` | action block | `post_message` returns `HITL_REQUIRED` |
 | `send_email_tool` | always | `HITL_REQUIRED` |
 | `code_executor` | language + token ban + builtins | Non-Python refused; bans import/dunder/open/eval; tiny builtins only |
+| `tavily_search` | error sanitization | Provider errors never echoed to the client |
 
 Covered by `tests/test_tool_guards.py`. These are string-level guards on mock tools, not a policy engine.
 
----
+## XSS and UI
 
-## 4. XSS / UI
+- `/ui` is the only dashboard file (`apps/api/static/ui.html`); no external JavaScript CDN is loaded.
+- Streaming tokens, activity lines, and path labels are written via `textContent` and DOM element creation, never `innerHTML` from runtime data.
+- Non-OK `fetch` responses are parsed as JSON error details and rendered as text; the UI never treats an error response as an SSE stream.
 
-- Dashboard lives at `/ui` (HTMLResponse), not the leftover `apps/web` Next.js stub.
-- Streaming tokens append via `textContent`.
-- Mermaid is initialized on a static graph template. User input is not concatenated into the mermaid source.
-- Third-party script: `cdn.jsdelivr.net/npm/mermaid@10`. Residual supply-chain risk, accepted for demo.
+## HTTP headers
 
-`apps/web` still points at the retired `aegis-api-two.vercel.app` URL and is **not** the live product. Left in tree; do not treat it as a second public surface.
+`apps/api/security_hardening.py` applies the full header set to every response:
 
----
+- `Content-Security-Policy`: `default-src 'self'`; `script-src 'self' 'unsafe-inline'`; `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`; `font-src 'self' data: https://fonts.gstatic.com`; `img-src 'self' data:`; `connect-src 'self'`; `frame-ancestors 'none'`; `object-src 'none'`; `base-uri 'self'`; `form-action 'self'`.
+- `/docs` and `/redoc` only: `cdn.jsdelivr.net` is additionally allowed for FastAPI's Swagger/ReDoc assets.
+- `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `X-DNS-Prefetch-Control: off`.
 
-## 5. CORS
+## CORS
 
-Explicit allowlist via `CORS_ORIGINS` (comma-separated). Defaults:
+Explicit allowlist via `CORS_ORIGINS` (default: `https://aegis-agent-api.vercel.app` plus localhost:3000 and localhost:8000). Credentials are enabled only with that allowlist.
 
-- `https://aegis-agent-api.vercel.app`
-- `http://localhost:3000` / `http://127.0.0.1:3000`
-- `http://localhost:8000` / `http://127.0.0.1:8000`
+## Rate limiting and client IP
 
-Credentials are enabled **only** with that allowlist - never `allow_origins=["*"]` with credentials. `/ui` security headers: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, CSP (jsDelivr Mermaid + inline scripts required by the single-file UI).
+`InMemoryRateLimiter` uses a monotonic sliding window, prunes expired keys, and caps stored keys at 5,000. `client_ip` prefers `x-real-ip`, then the rightmost `x-forwarded-for` hop (the leftmost entry is client-supplied and spoofable). Limits are not shared across serverless instances; this blocks casual abuse, not distributed traffic.
 
----
+## Supply chain
 
-## 6. Secrets & config
+- Vercel installs `apps/api/requirements-vercel.txt` (slim, no FAISS / pgvector / redis); local/Docker uses `apps/api/requirements.txt`.
+- Version ranges are `>=` because LangChain / LangGraph move quickly; majors are Dependabot-ignored. `pip-audit` runs in CI with `continue-on-error: true` and reports no known vulnerabilities for the slim requirements.
+- `packages/` and `apps/api/packages/` are byte-identical by design (Vercel Root Directory `apps/api` cannot see repo-root packages). `tests/test_package_sync.py` fails CI on drift.
 
-- `.gitignore` excludes `.env`, `.env.local`, `.env.*.local`.
-- `.env.example` documents `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `LANGCHAIN_API_KEY`, `DATABASE_URL`, `REDIS_URL`, `TAVILY_API_KEY`, `GITHUB_TOKEN`, `SLACK_BOT_TOKEN` - all empty.
-- Vercel env holds the live Google + LangSmith keys. They are not in git.
-- `/health` only returns booleans for key presence.
-
-Never commit `LANGCHAIN_API_KEY`, LLM keys, or database passwords.
-
----
-
-## 7. HTTP surface (demo)
+## HTTP surface
 
 | Path | Auth | Notes |
-|------|------|--------|
+|------|------|-------|
 | `/` | None | Status JSON |
 | `/health` | None | Graph + key-presence booleans |
 | `/debug` | `ENABLE_DEBUG` | 404 by default |
 | `/ui` | None | Live dashboard |
-| `/docs` | None | OpenAPI playground |
+| `/docs` | None | OpenAPI / Swagger playground |
 | `POST /invoke` | rate limit; live token required | Mock unless live mode + token |
 | `POST /stream` | rate limit; live token required | Demo SSE unless live mode + token |
-| `POST /threads/{id}/resume` | rate limit; live token required | HITL resume |
-| `POST /threads/{id}/resume/stream` | rate limit; live token required | Post-HITL SSE simulation (Vercel) |
+| `POST /threads/{id}/resume` | rate limit; live token required | Mock when live mode off |
+| `POST /threads/{id}/resume/stream` | rate limit; live token required | Post-HITL SSE simulation on serverless |
 | `/fleet/*` | None | Stub list of bots |
 
----
+## Residual risk
 
-## 8. Dependencies / supply chain
-
-- Vercel installs `apps/api/requirements-vercel.txt` (slim, no FAISS / pgvector / redis).
-- Full local stack is `apps/api/requirements.txt`.
-- Ranges are `>=` (LangChain / LangGraph move fast). **Do not** over-pin to clear an advisory; majors are Dependabot-ignored.
-- `pip-audit` runs in CI with `continue-on-error: true`. A FastAPI/LangChain major CVE is not a CI-red reason to jump a major.
-- Duplicate `packages/` vs `apps/api/packages/` is the Vercel bundling path (Root Directory cannot see repo-root packages). Keep both.
-
----
-
-## 9. Eval honesty
-
-README historically said “CI fails if faithfulness < 0.82”. Public GitHub Actions does **not** have `LANGCHAIN_API_KEY`, so `scripts/run_evals.py` writes a canned markdown table and exits 0.
-
-Live LangSmith project: `aegis-production`. Real faithfulness is visible there when keys are set, not on the public CI badge.
-
----
-
-## 10. Residual risk & acceptance
-
-**Accepted for portfolio demo**
 - Public demo/sim without auth (live path requires `PUBLIC_RUN_TOKEN`; mock by default).
-- Best-effort in-memory rate limits (not shared across Vercel isolates).
-- Restricted `exec` in `code_executor` (still not a real sandbox).
-- Mock SQL / GitHub / Slack / FS tools on Vercel.
+- Best-effort in-memory rate limits; not shared across Vercel isolates.
+- Restricted `exec` in `code_executor`; still not a real sandbox.
+- Mock SQL / GitHub / Slack / filesystem tools on Vercel.
 - Mock eval report in public CI.
-- Leftover unused `apps/web` Next.js stub.
-- Public repo until flipped private.
+- Not acceptable for an internal production copilot without real auth, identity-bound HITL, a real tool sandbox, and a live eval gate.
 
-**Not accepted if this becomes an internal production copilot**
-- Unauthenticated `/invoke` that can reach live tools.
-- HITL resume without an identity.
-- `exec` instead of a real sandbox.
-- `/debug` on the public internet.
-- Eval gate that does not actually call LangSmith.
-
----
-
-## 11. How to re-test
+## Re-test
 
 ```bash
-python -m pip install -r apps/api/requirements.txt
-python -m pip install pytest ruff mypy
+pip install -r apps/api/requirements.txt
+pip install pytest pytest-cov ruff mypy pip-audit
 PYTHONPATH=. pytest -q --tb=short
 ruff check tests packages apps/api/packages apps/api/main.py apps/api/routers apps/api/security_hardening.py scripts
 mypy packages/tools packages/evals tests --ignore-missing-imports --follow-imports=skip
-PYTHONPATH=. python scripts/run_evals.py   # mock unless LANGCHAIN_API_KEY is set
+PYTHONPATH=. python scripts/run_evals.py
+pip-audit -r apps/api/requirements-vercel.txt
 ```

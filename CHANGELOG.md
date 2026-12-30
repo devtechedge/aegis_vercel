@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## [1.0.0] - 2026-12-31
+
+### Added
+- Full security headers (CSP, HSTS, COOP, frame deny, nosniff, referrer, permissions, DNS-prefetch off) on every route; `/docs` and `/redoc` get an explicit CDN-only CSP exception.
+- Bounded rate-limiter key storage, platform-safe client IP resolution (`x-real-ip` / rightmost `x-forwarded-for`), and input length caps on API models.
+- `simulated: true` SSE flag on serverless post-HITL resume, surfaced in the UI.
+- Tests for header policy, rate limiter, IP handling, package-copy sync, and Docker-style import path.
+
+### Fixed
+- Removed duplicate `/threads/{id}/resume` route and guarded router resume with `live_mode_enabled()`.
+- Removed the stale root `ui.html` copy; `apps/api/static/ui.html` is the single source. Package-copy drift is now CI-checked.
+- Replaced runtime `innerHTML` writes in the dashboard with DOM text nodes.
+- Non-OK `fetch` responses are surfaced as errors instead of being parsed as SSE.
+- Docker-style `apps.api.main` import now resolves relative security/router modules correctly.
+- Tavily provider exceptions no longer leak into tool output.
+
+### Changed
+- Dashboard and API version 1.0.0; README and SECURITY.md rewritten to state demo/live boundaries honestly.
+- CI pinned to `ubuntu-24.04` with concurrency, docs-only `paths-ignore`, and Docker-style import check.
+- Screenshots and 1280x640 social preview recaptured; `apps/api/og.png` mirrored byte-for-byte.
+
 ## [0.9.6] - 2026-09-17
 
 ### Changed
