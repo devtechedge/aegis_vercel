@@ -492,7 +492,10 @@ function setBadge(label, kind) {
   text.textContent = label;
 }
 
-fetch('/health').then(r => r.json()).then(h => {
+fetch('/health').then(r => {
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}).then(h => {
   graphAvailable = !!h.graph && !!h.live_mode;
   const toggle = $('#demo-toggle');
   if (graphAvailable) {
@@ -588,12 +591,35 @@ function renderActivity() {
   if (!act) return;
   const logEl = $('#graph-log');
   const lines = (logEl && logEl.textContent) ? logEl.textContent.split('\n').filter(Boolean) : [];
-  if (!lines.length) { act.hidden = true; act.innerHTML = ''; return; }
+  act.textContent = '';
+  if (!lines.length) { act.hidden = true; return; }
   act.hidden = false;
-  act.innerHTML = lines.slice(-6).map(function(line){
-    return '<p>' + line.replace(/^•\s*/, '') + '</p>';
-  }).join('');
+  lines.slice(-6).forEach(function(line){
+    const p = document.createElement('p');
+    p.textContent = line.replace(/^\u2022\s*/, '');
+    act.appendChild(p);
+  });
   act.scrollTop = act.scrollHeight;
+}
+
+function setPathLabel(text) {
+  const pathEl = $('#path');
+  if (!pathEl) return;
+  pathEl.textContent = '';
+  const strong = document.createElement('strong');
+  strong.textContent = 'Current path:';
+  pathEl.appendChild(strong);
+  pathEl.appendChild(document.createElement('br'));
+  pathEl.appendChild(document.createTextNode(text));
+}
+
+function appendPathLabel(label, colorVar) {
+  const pathEl = $('#path');
+  if (!pathEl) return;
+  const span = document.createElement('span');
+  span.style.color = colorVar;
+  span.textContent = ' → ' + label;
+  pathEl.appendChild(span);
 }
 
 function addStep(step, description) {
@@ -602,8 +628,7 @@ function addStep(step, description) {
   }
   ensureCard(step, description || '');
   renderGraph(currentPath);
-  const pathEl = $('#path');
-  if (pathEl) pathEl.innerHTML = '<strong>Current path:</strong><br>' + currentPath.join(' &#8594; ');
+  setPathLabel(currentPath.join(' → '));
   const logEl = $('#graph-log');
   if (logEl && description) {
     logEl.textContent += (logEl.textContent ? '\n' : '') + '\u2022 ' + description;
@@ -669,13 +694,12 @@ async function approveHITL(approved) {
       hitlStatus.textContent = 'approved';
       hitlStatus.style.color = 'var(--success)';
       const pathEl = $('#path');
-      if (pathEl) pathEl.innerHTML += ' &#8594; <span style="color:var(--success)">approved</span>';
+      if (pathEl) appendPathLabel('approved', 'var(--success)');
     } else {
       ensureCard('hitl',''); appendToken('[HITL REJECTED] Human rejected the proposed changes. Investigation stopped.');
       hitlStatus.textContent = 'rejected';
       hitlStatus.style.color = 'var(--danger)';
-      const pathEl = $('#path');
-      if (pathEl) pathEl.innerHTML += ' &#8594; <span style="color:var(--danger)">rejected</span>';
+      appendPathLabel('rejected', 'var(--danger)');
     }
     out.scrollTop = out.scrollHeight;
     setTimeout(() => {
@@ -692,8 +716,7 @@ async function approveHITL(approved) {
     : '\n\n[HITL REJECTED] Human rejected the proposed changes. Stopping.\n';
   ensureCard('hitl',''); appendToken(msg);
   out.scrollTop = out.scrollHeight;
-  const pathEl = $('#path');
-  if (pathEl) pathEl.innerHTML += approved ? ' &#8594; <span style="color:var(--success)">approved</span>' : ' &#8594; <span style="color:var(--danger)">rejected</span>';
+  appendPathLabel(approved ? 'approved' : 'rejected', approved ? 'var(--success)' : 'var(--danger)');
 
   if (!approved) {
     hitlStatus.textContent = 'rejected';
@@ -713,6 +736,16 @@ async function approveHITL(approved) {
       headers: {'content-type': 'application/json'},
       body: JSON.stringify({approved: true, completed: currentPath, comment: 'approved via UI'})
     });
+    if (!res.ok || !res.body) {
+      let detail = 'HTTP ' + res.status;
+      try { const j = await res.json(); if (j && j.detail) detail = String(j.detail); } catch (e) {}
+      hitlStatus.textContent = 'API error: ' + detail;
+      hitlStatus.style.color = 'var(--danger)';
+      setTimeout(() => {
+        hideHitl(); btnApprove.disabled = false; btnReject.disabled = false; hitlStatus.textContent = '';
+      }, 1500);
+      return;
+    }
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -736,11 +769,12 @@ async function approveHITL(approved) {
           }
           if (j.confidence !== undefined) $('#info-conf').textContent = j.confidence + '%';
           if (j.artifacts) { artifactCount = j.artifacts.length; $('#info-arts').textContent = artifactCount; setArts(j.artifacts); }
+          if (j.simulated) { hitlStatus.textContent = 'resumed (simulated)'; }
           if (j.error) appendToken('\n[error] ' + j.error);
         } catch (e) {}
       }
     }
-    hitlStatus.textContent = 'resumed OK';
+    hitlStatus.textContent = hitlStatus.textContent || 'resumed OK';
     hitlStatus.style.color = 'var(--success)';
   } catch (e) {
     hitlStatus.textContent = 'API error: ' + e;
@@ -755,6 +789,11 @@ async function approveHITL(approved) {
 }
 
 async function runStream() {
+  const task = $('#inp').value.trim();
+  if (!task) {
+    $('#status').textContent = 'Enter a request first';
+    return;
+  }
   clearOut();
   out.setAttribute('data-empty', 'false');
   out.setAttribute('data-running', 'true');
@@ -774,16 +813,16 @@ async function runStream() {
   $('#info-time').textContent = '0.0s';
   setArts([]);
   const pathEl = $('#path');
-  if (pathEl) pathEl.innerHTML = '';
+  if (pathEl) pathEl.textContent = '';
   const logEl = $('#graph-log');
   if (logEl) logEl.textContent = '';
   renderActivity();
   renderGraph(currentPath);
   clearInterval(timerInterval);
   timerInterval = setInterval(updateTimer, 200);
-  const task = $('#inp').value;
   lastThread = 'web-' + Date.now();
   controller = new AbortController();
+  let runFailed = false;
   try {
     const res = await fetch('/stream', {
       method: 'POST',
@@ -791,6 +830,14 @@ async function runStream() {
       body: JSON.stringify({input: task, thread_id: lastThread, force_demo: isDemoMode}),
       signal: controller.signal
     });
+    if (!res.ok || !res.body) {
+      let detail = 'HTTP ' + res.status;
+      try { const j = await res.json(); if (j && j.detail) detail = String(j.detail); } catch (e) {}
+      appendToken('\n[error] ' + detail);
+      setStreamHint('error');
+      runFailed = true;
+      return;
+    }
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -824,18 +871,20 @@ async function runStream() {
     setStreamHint('done');
   } catch (e) {
     if (e.name !== 'AbortError') {
-      appendToken('\n[error] ' + e);
+      appendToken('\n[error] ' + e.message);
       setStreamHint('error');
+      runFailed = true;
     } else {
       setStreamHint('stopped');
     }
-    $('#status').textContent = 'stopped';
+    $('#status').textContent = runFailed ? 'error' : 'stopped';
     clearInterval(timerInterval);
   } finally {
     $('#status').setAttribute('data-running', 'false');
     out.setAttribute('data-running', 'false');
     $('#run').disabled = false;
     $('#stop').disabled = true;
+    if (runFailed) $('#status').textContent = 'error';
     controller = null;
   }
 }
